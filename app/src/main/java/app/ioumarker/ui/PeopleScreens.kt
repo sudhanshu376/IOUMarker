@@ -38,7 +38,7 @@ fun WelcomeScreen(m: AppViewModel) {
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words),
             )
             BigButton("Start", enabled = name.isNotBlank()) { m.start(name) }
-            SecondButton("Move from my old phone") { m.open(Screen.MoveInHello) }
+            SecondButton("Move from my old phone") { m.startMoveIn() }
         }
     }
 }

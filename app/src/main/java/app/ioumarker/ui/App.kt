@@ -29,6 +29,7 @@ fun App(m: AppViewModel, confirm: Confirm) = AppTheme {
             is Screen.IouDetail -> IouScreen(m, s.id, confirm)
             is Screen.Scan -> ScanScreen(m, s.hint)
             Screen.MoveOutIntro -> MoveOutIntroScreen(m)
+            Screen.MoveOutSend -> MoveOutSendScreen(m)
             Screen.MoveOutConfirm -> MoveOutConfirmScreen(m, confirm)
             else -> CodeScreen(m, s)
         }

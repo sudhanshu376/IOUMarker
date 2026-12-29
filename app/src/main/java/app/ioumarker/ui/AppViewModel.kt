@@ -1,6 +1,7 @@
 package app.ioumarker.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,7 @@ import app.ioumarker.core.BadData
 import app.ioumarker.core.Bytes
 import app.ioumarker.core.Frames
 import app.ioumarker.core.Ledger
+import app.ioumarker.core.MoveFile
 import app.ioumarker.core.Packet
 import app.ioumarker.core.Person
 import app.ioumarker.core.Tampered
@@ -30,6 +32,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 sealed interface Screen {
     data object Loading : Screen
@@ -49,7 +53,8 @@ sealed interface Screen {
     // Moving to a new phone
     data object MoveOutIntro : Screen
     data object MoveOutConfirm : Screen
-    data object MoveOutData : Screen
+    data object MoveOutSend : Screen
+    data object MoveOutCode : Screen
     data object MovedAway : Screen
     data object MoveInHello : Screen
     data object MoveInReceipt : Screen
@@ -65,8 +70,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(Screen.Loading)
     val screen get() = stack.last()
     var message by mutableStateOf<String?>(null)
-    /** Frames read and expected while scanning a looping code. */
-    var progress by mutableStateOf<Pair<Int, Int>?>(null)
+    /** What has been read so far while scanning a code in several parts. */
+    data class Progress(val received: Int, val total: Int, val missing: List<Int>)
+    var progress by mutableStateOf<Progress?>(null)
         private set
 
     private var collector = Frames.Collector()
@@ -74,16 +80,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var moveOut: TransferFrom? = null
     private var hello: Packet.TransferHello? = null
     private var moveIn: TransferTo? = null
+    private val moveFile = File(app.filesDir, "move/${MoveFile.NAME}")
 
     init {
         work {
             val saved = withContext(Dispatchers.IO) { store.load() }
+            // Pick up a half-finished move where it stopped.
+            val (incoming, exchange, outgoing) = withContext(Dispatchers.IO) { Triple(store.incoming, store.exchange, store.outgoing) }
             ledger = saved
-            reset(when {
-                saved == null -> if (withContext(Dispatchers.IO) { store.incoming } != null) Screen.MoveInReceipt else Screen.Welcome
-                saved.movedAway -> Screen.MovedAway
-                else -> Screen.Home
-            })
+            when {
+                saved == null && incoming != null -> reset(Screen.MoveInReceipt)
+                saved == null && exchange != null -> {
+                    moveIn = withContext(Dispatchers.Default) { TransferTo.restore(signer, exchange) }
+                    reset(Screen.Welcome, Screen.MoveInHello)
+                }
+                saved == null -> reset(Screen.Welcome)
+                saved.movedAway -> reset(Screen.MovedAway)
+                outgoing != null -> {
+                    moveOut = TransferFrom.restore(outgoing)
+                    reset(Screen.Home, Screen.MoveOutSend)
+                }
+                else -> reset(Screen.Home)
+            }
         }
     }
 
@@ -156,9 +174,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Screen.MyCard -> l!!.card(signer)
             is Screen.IouCode -> l!!.packetFor(l.iou(s.id)!!)
             is Screen.SyncCode -> l!!.syncPacket(l.person(s.person)!!)
-            Screen.MoveOutData -> moveOut!!.data
+            Screen.MoveOutCode -> moveOut!!.data
             Screen.MovedAway -> l!!.transferDone()
-            Screen.MoveInHello -> (moveIn ?: TransferTo(signer).also { moveIn = it }).hello
+            Screen.MoveInHello -> moveIn!!.hello
             Screen.MoveInReceipt -> TransferTo.receipt(signer, store.incoming!!)
             else -> error("Not a code screen")
         }
@@ -170,7 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun scanned(text: String) {
         if (handling || screen !is Screen.Scan) return
         val data = collector.add(text)
-        progress = if (collector.total > 1) collector.received to collector.total else null
+        progress = if (collector.total > 1) Progress(collector.received, collector.total, collector.missing) else null
         if (data == null) return
         handling = true
         work {
@@ -218,7 +236,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Packet.TransferReceipt -> {
                 val out = moveOut ?: throw BadData("Start the move again on both phones.")
                 change { out.finish(signer, it, p, now()) }
-                moveOut = null
+                clearMoveOut()
                 reset(Screen.MovedAway)
             }
             is Packet.TransferData, is Packet.TransferDone ->
@@ -230,15 +248,66 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startMoveOut() = work {
         val h = hello ?: return@work
-        moveOut = withContext(Dispatchers.Default) { TransferFrom(ledger!!, h) }
-        reset(Screen.Home, Screen.MoveOutData)
+        moveOut = withContext(Dispatchers.Default) {
+            TransferFrom.start(ledger!!, h).also { store.outgoing = it.save() }
+        }
+        reset(Screen.Home, Screen.MoveOutSend)
+    }
+
+    /** Writes the encrypted ledger where the share menu can read it. */
+    fun shareMoveFile(share: (File) -> Unit) = work {
+        val out = moveOut ?: throw BadData("Start the move again on both phones.")
+        share(withContext(Dispatchers.IO) {
+            moveFile.parentFile!!.mkdirs()
+            moveFile.apply { writeBytes(MoveFile.write(out.data)) }
+        })
+    }
+
+    fun cancelMoveOut() = work {
+        withContext(Dispatchers.IO) { store.outgoing = null }
+        clearMoveOut()
+        reset(Screen.Home)
+    }
+
+    private suspend fun clearMoveOut() {
+        moveOut = null
+        withContext(Dispatchers.IO) { moveFile.delete() }
+    }
+
+    fun startMoveIn() = work {
+        moveIn = moveIn ?: withContext(Dispatchers.Default) {
+            TransferTo.start(signer).also { store.exchange = it.save() }
+        }
+        open(Screen.MoveInHello)
+    }
+
+    fun openMoveFile(uri: Uri) = work {
+        val bytes = withContext(Dispatchers.IO) {
+            try {
+                getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (out.size() <= MoveFile.MAX_SIZE) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            } catch (e: Exception) {
+                throw BadData("That file couldn't be opened. Try picking it again.")
+            }
+        }
+        if (bytes.size > MoveFile.MAX_SIZE) throw BadData("That isn't a ledger file. Look for ${MoveFile.NAME}.")
+        handle(withContext(Dispatchers.Default) { MoveFile.read(bytes) })
     }
 
     private suspend fun handleOnNewPhone(p: Packet) {
         when (p) {
             is Packet.TransferData -> {
                 val to = moveIn ?: throw BadData("Start the move again on both phones.")
-                withContext(Dispatchers.IO) { store.incoming = to.open(p) }
+                withContext(Dispatchers.IO) { store.incoming = to.open(p); store.exchange = null }
+                moveIn = null
                 reset(Screen.MoveInReceipt)
             }
             is Packet.TransferDone -> {
@@ -256,7 +325,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun abandonMoveIn() = work {
-        withContext(Dispatchers.IO) { store.incoming = null }
+        withContext(Dispatchers.IO) { store.incoming = null; store.exchange = null }
         moveIn = null
         reset(Screen.Welcome)
     }
