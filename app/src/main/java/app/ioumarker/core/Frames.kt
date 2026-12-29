@@ -5,8 +5,9 @@ import java.io.ByteArrayOutputStream
 /** Splits data into QR texts. One text when it fits, otherwise a set to show in a loop. */
 object Frames {
     private const val PREFIX = "IOU1:"
-    private const val SINGLE_MAX = 900
-    private const val LOOP_CHUNK = 600
+    // Denser codes stop scanning reliably as soon as the picture is slightly blurred.
+    private const val SINGLE_MAX = 600
+    private const val LOOP_CHUNK = 400
     private const val HEADER = 8 + 4 + 4
     private const val MAX_FRAMES = 20_000
 

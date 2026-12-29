@@ -35,9 +35,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val FRAME_MS = 180L
+private const val SINGLE_MS = 2000L
+private const val MASKS = 8
 
-fun qrBitmap(text: String): Bitmap {
-    val hints = mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, EncodeHintType.MARGIN to 0)
+/** [mask] picks one of the eight ways QR can draw the same data. */
+fun qrBitmap(text: String, mask: Int): Bitmap {
+    val hints = mapOf(
+        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+        EncodeHintType.MARGIN to 0,
+        EncodeHintType.QR_MASK_PATTERN to mask,
+    )
     val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints)
     val pixels = IntArray(m.width * m.height) { if (m.get(it % m.width, it / m.width)) 0xff000000.toInt() else 0xffffffff.toInt() }
     return Bitmap.createBitmap(pixels, m.width, m.height, Bitmap.Config.ARGB_8888)
@@ -48,12 +55,15 @@ fun qrBitmap(text: String): Bitmap {
 fun QrFrames(frames: List<String>, modifier: Modifier = Modifier) {
     var image by remember(frames) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(frames) {
-        var i = 0
+        // About 1 code in 200 confuses the scanner however long you hold still. Redrawing the
+        // same data with another mask each time round means no code stays unreadable.
+        var pass = 0
         while (frames.isNotEmpty()) {
-            image = withContext(Dispatchers.Default) { qrBitmap(frames[i]).asImageBitmap() }
-            if (frames.size == 1) break
-            i = (i + 1) % frames.size
-            delay(FRAME_MS)
+            for (text in frames) {
+                image = withContext(Dispatchers.Default) { qrBitmap(text, pass % MASKS).asImageBitmap() }
+                delay(if (frames.size == 1) SINGLE_MS else FRAME_MS)
+            }
+            pass++
         }
     }
     val window = (LocalContext.current as? Activity)?.window
