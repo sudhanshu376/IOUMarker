@@ -13,7 +13,13 @@ IOUMarker is an Android app for neighbours who owe each other goods and favours.
 
 If you skip the last scan, tap **Sync now** on your neighbour's page next time you meet.
 
-**New phone?** On the old phone, open Neighbours and tap **Move to a new phone**. On the new one, tap **Move from my old phone**. The old phone then becomes read-only, and your neighbours don't need to do anything.
+**New phone?**
+1. On the new phone, tap **Move from my old phone**. On the old one, open Neighbours, tap **Move to a new phone**, and scan the code.
+2. On the old phone, tap **Send by Bluetooth** and pick the new phone. The file is encrypted, so only that phone can open it.
+3. On the new phone, tap **Open the received file**.
+4. Scan the new phone's code with the old one, then the old phone's last code with the new one.
+
+The old phone then becomes read-only, and your neighbours don't need to do anything. Without Bluetooth, the old phone can show the ledger as a series of codes instead.
 
 ## What it can and can't promise
 
@@ -29,7 +35,7 @@ If you skip the last scan, tap **Sync now** on your neighbour's page next time y
 
 Every action (offer, accept, settle, confirm, move) is an entry signed with ECDSA P-256. The key is created in Android Keystore and never leaves the phone. An entry contains the hash of its author's previous entry, and accepting or settling includes the hash of what is being answered.
 
-To move to a new phone, the old phone sends the ledger encrypted, then signs one last entry naming the new phone's key. The old key is retired, never copied, so two phones can't sign as the same person.
+To move to a new phone, the old phone encrypts the ledger for the new one and hands it to Android to send, so the app needs no Bluetooth or internet permission. Then it signs one last entry naming the new phone's key. The old key is retired, never copied, so two phones can't sign as the same person.
 
 | Folder in `app/src/main/java/app/ioumarker` | |
 |---|---|
