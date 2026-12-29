@@ -1,5 +1,6 @@
 <resources>
-    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+    <!-- AppCompat because the fingerprint dialog on Android 8 needs it. -->
+    <style name="App" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/background</item>
     </style>
     <color name="background">#F7F6F4</color>
