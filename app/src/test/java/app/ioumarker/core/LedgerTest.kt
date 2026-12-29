@@ -1,0 +1,157 @@
+package app.ioumarker.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LedgerTest {
+    /** A phone: a key plus a ledger. Everything passes through real QR texts. */
+    private class Phone(var signer: Signer, var ledger: Ledger) {
+        constructor(name: String) : this(SoftwareSigner(), Ledger("", emptyList())) {
+            ledger = Ledger(name, listOf(signer.publicKey))
+        }
+        fun knows(name: String) = ledger.people.single { it.name == name }
+        fun scan(p: Packet) {
+            ledger = when (val q = viaQr(p)) {
+                is Packet.Card -> ledger.receive(q)
+                is Packet.Entries -> ledger.receive(q)
+                is Packet.Sync -> ledger.receive(q)
+                else -> error("unexpected")
+            }
+        }
+        fun offer(to: String, what: String): Bytes {
+            ledger = ledger.offer(signer, knows(to), Action.Offer(true, what, "1", "bag", null, ""), 1)
+            return ledger.head!!.id
+        }
+        fun signNext(id: Bytes) { ledger = ledger.signNext(signer, id, 2) }
+        fun code(id: Bytes) = ledger.packetFor(ledger.iou(id)!!)
+        fun status(id: Bytes) = ledger.iou(id)!!.status
+        fun syncTo(p: Phone) = p.scan(ledger.syncPacket(knows(p.ledger.name)))
+    }
+
+    private companion object {
+        fun viaQr(p: Packet): Packet {
+            val c = Frames.Collector()
+            return Packet.parse(Frames.split(p.toBytes()).shuffled().mapNotNull { c.add(it) }.single())
+        }
+    }
+
+    private fun meet(a: Phone, b: Phone) {
+        a.scan(b.ledger.card(b.signer))
+        b.scan(a.ledger.card(a.signer))
+    }
+
+    private fun openIou(a: Phone, b: Phone, what: String): Bytes {
+        val id = a.offer(b.ledger.name, what)
+        b.scan(a.code(id)); b.signNext(id); a.scan(b.code(id))
+        return id
+    }
+
+    private fun move(old: Phone): Phone {
+        val signer = SoftwareSigner()
+        val to = TransferTo(signer)
+        val from = TransferFrom(old.ledger, viaQr(to.hello) as Packet.TransferHello)
+        val snapshot = to.open(viaQr(from.data) as Packet.TransferData)
+        val receipt = viaQr(TransferTo.receipt(signer, snapshot)) as Packet.TransferReceipt
+        old.ledger = from.finish(old.signer, old.ledger, receipt, 5)
+        return Phone(signer, TransferTo.finish(signer, snapshot, viaQr(old.ledger.transferDone()) as Packet.TransferDone))
+    }
+
+    @Test fun `create, accept and settle, with repeat scans changing nothing`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); meet(asha, ravi)
+        val id = asha.offer("Ravi", "rice")
+        assertEquals(Status.WAITING_FOR_THEM, asha.status(id))
+        ravi.scan(asha.code(id))
+        assertEquals(Status.WAITING_FOR_ME, ravi.status(id))
+        ravi.signNext(id); asha.scan(ravi.code(id))
+        assertEquals(Status.OPEN, asha.status(id)); assertEquals(Status.OPEN, ravi.status(id))
+        assertTrue(asha.ledger.iou(id)!!.iOwe); assertTrue(!ravi.ledger.iou(id)!!.iOwe)
+
+        asha.signNext(id); ravi.scan(asha.code(id)); ravi.signNext(id); asha.scan(ravi.code(id))
+        assertEquals(Status.SETTLED, asha.status(id)); assertEquals(Status.SETTLED, ravi.status(id))
+        val before = asha.ledger
+        asha.scan(ravi.code(id))
+        assertEquals(before, asha.ledger)
+        assertThrows(BadData::class.java) { asha.signNext(id) }
+    }
+
+    @Test fun `an altered entry is rejected`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); meet(asha, ravi)
+        val bytes = asha.code(asha.offer("Ravi", "rice")).toBytes()
+        val at = String(bytes, Charsets.ISO_8859_1).indexOf("rice")
+        bytes[at] = 'm'.code.toByte()
+        assertThrows(BadData::class.java) { Packet.parse(bytes) }
+    }
+
+    @Test fun `sync delivers missed scans and hides other people's IOUs`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); val meena = Phone("Meena")
+        meet(asha, ravi); meet(asha, meena)
+        openIou(asha, meena, "secret saffron")
+        val id = asha.offer("Ravi", "rice")
+        ravi.scan(asha.code(id)); ravi.signNext(id) // Asha never scans the reply
+        val packet = asha.ledger.syncPacket(asha.knows("Ravi"))
+        assertTrue("saffron" !in String(packet.toBytes(), Charsets.ISO_8859_1))
+        ravi.scan(packet); ravi.syncTo(asha)
+        assertEquals(Status.OPEN, asha.status(id))
+        // Later syncs only carry what is new.
+        asha.syncTo(ravi)
+        assertTrue(asha.ledger.syncPacket(asha.knows("Ravi")).entries.isEmpty())
+    }
+
+    @Test fun `rewritten or shortened history is detected`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); val meena = Phone("Meena")
+        meet(asha, ravi); meet(asha, meena)
+        val empty = asha.ledger
+        openIou(asha, meena, "tea")
+        openIou(asha, ravi, "rice")
+        asha.syncTo(ravi)
+
+        asha.ledger = empty
+        assertThrows(Tampered::class.java) { asha.syncTo(ravi) }
+        repeat(3) { asha.offer("Meena", "other $it") }
+        assertThrows(Tampered::class.java) { asha.syncTo(ravi) }
+    }
+
+    @Test fun `moving to a new phone keeps the identity and retires the old one`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); val meena = Phone("Meena")
+        meet(asha, ravi); meet(asha, meena)
+        val id = openIou(asha, ravi, "rice")
+        val stale = asha.ledger
+        val atOldPhone = ravi.offer("Asha", "eggs") // addressed to the old key
+
+        val new = move(asha)
+        assertThrows(BadData::class.java) { asha.offer("Ravi", "x") }
+        assertEquals(Status.OPEN, new.status(id))
+        new.scan(ravi.code(atOldPhone)); new.signNext(atOldPhone); ravi.scan(new.code(atOldPhone))
+        assertEquals(Status.OPEN, ravi.status(atOldPhone))
+        assertEquals(1, ravi.ledger.people.size)
+        new.signNext(id); ravi.scan(new.code(id))
+        new.syncTo(ravi); ravi.syncTo(new)
+
+        // A copy of the old phone that keeps signing is caught.
+        asha.ledger = stale
+        val forged = asha.offer("Ravi", "forged")
+        assertThrows(Tampered::class.java) { ravi.scan(asha.code(forged)) }
+
+        // Second move; Meena hears of both moves at once from the contact card, a stranger from sync.
+        val newer = move(new)
+        meena.scan(newer.ledger.card(newer.signer))
+        assertEquals(1, meena.ledger.people.size)
+        newer.syncTo(meena); newer.syncTo(ravi)
+        val zoya = Phone("Zoya"); meet(newer, zoya); newer.syncTo(zoya)
+        assertNotNull(zoya.knows("Asha"))
+        openIou(zoya, newer, "salt")
+    }
+
+    @Test fun `a transfer is refused if the ledger changed meanwhile`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); meet(asha, ravi)
+        val signer = SoftwareSigner(); val to = TransferTo(signer)
+        val from = TransferFrom(asha.ledger, to.hello)
+        val receipt = TransferTo.receipt(signer, to.open(from.data))
+        asha.offer("Ravi", "rice")
+        assertThrows(BadData::class.java) { from.finish(asha.signer, asha.ledger, receipt, 1) }
+        asha.offer("Ravi", "still works")
+    }
+}
