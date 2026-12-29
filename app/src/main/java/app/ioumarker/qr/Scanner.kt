@@ -23,7 +23,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
@@ -85,7 +84,9 @@ private fun QRCodeReader.read(image: ImageProxy): String? {
     val source = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, 0, 0, image.width, image.height, false)
     return try {
         decode(BinaryBitmap(HybridBinarizer(source))).text
-    } catch (e: ReaderException) {
+    } catch (e: Exception) {
+        // Usually "no code here", but a blurred or half-changed code can break the decoder in other
+        // ways. Either way, skip this picture and look at the next one.
         null
     } finally {
         reset()

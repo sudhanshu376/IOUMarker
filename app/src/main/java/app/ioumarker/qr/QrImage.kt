@@ -5,16 +5,22 @@ import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,6 +31,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -34,7 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private const val FRAME_MS = 180L
+private const val FRAME_MS = 700L
 private const val SINGLE_MS = 2000L
 private const val MASKS = 8
 
@@ -50,20 +57,29 @@ fun qrBitmap(text: String, mask: Int): Bitmap {
     return Bitmap.createBitmap(pixels, m.width, m.height, Bitmap.Config.ARGB_8888)
 }
 
-/** Shows one QR code, or loops through several. Turns the screen up so it scans easily. */
+/**
+ * Shows one QR code, or steps through several. Pausing holds one part still, so a camera that can't
+ * keep up with a changing code can still read every part. Turns the screen up so it scans easily.
+ */
 @Composable
 fun QrFrames(frames: List<String>, modifier: Modifier = Modifier) {
     var image by remember(frames) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(frames) {
-        // About 1 code in 200 confuses the scanner however long you hold still. Redrawing the
-        // same data with another mask each time round means no code stays unreadable.
-        var pass = 0
+    var index by remember(frames) { mutableIntStateOf(0) }
+    var pass by remember(frames) { mutableIntStateOf(0) }
+    var playing by remember(frames) { mutableStateOf(frames.size > 1) }
+    fun step(by: Int) { playing = false; index = (index + by + frames.size) % frames.size }
+
+    // About 1 code in 200 confuses the scanner however long you hold still. Redrawing the
+    // same data with another mask each time round means no code stays unreadable.
+    LaunchedEffect(frames, index, pass) {
+        val text = frames.getOrNull(index) ?: return@LaunchedEffect
+        image = withContext(Dispatchers.Default) { qrBitmap(text, pass % MASKS).asImageBitmap() }
+    }
+    LaunchedEffect(frames, playing) {
         while (frames.isNotEmpty()) {
-            for (text in frames) {
-                image = withContext(Dispatchers.Default) { qrBitmap(text, pass % MASKS).asImageBitmap() }
-                delay(if (frames.size == 1) SINGLE_MS else FRAME_MS)
-            }
-            pass++
+            delay(if (playing) FRAME_MS else SINGLE_MS)
+            if (playing) index = (index + 1) % frames.size
+            if (!playing || index == 0) pass++
         }
     }
     val window = (LocalContext.current as? Activity)?.window
@@ -79,5 +95,13 @@ fun QrFrames(frames: List<String>, modifier: Modifier = Modifier) {
     // Always black on white: many scanners can't read inverted codes.
     Box(modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(18.dp)) {
         image?.let { Image(it, "QR code", Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
+    }
+    if (frames.size > 1) {
+        Text("Part ${index + 1} of ${frames.size}", modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+        Row(modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+            TextButton({ step(-1) }) { Text("Previous") }
+            TextButton({ playing = !playing }) { Text(if (playing) "Pause" else "Play") }
+            TextButton({ step(1) }) { Text("Next") }
+        }
     }
 }
