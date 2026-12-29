@@ -27,6 +27,8 @@ object Frames {
         private var parts = arrayOfNulls<ByteArray>(0)
         val total get() = parts.size
         val received get() = parts.count { it != null }
+        /** Part numbers still to come, counting from 1. */
+        val missing get() = parts.indices.filter { parts[it] == null }.map { it + 1 }
 
         /** Returns the whole data once every frame has been seen. Ignores QR codes from elsewhere. */
         fun add(text: String): ByteArray? {

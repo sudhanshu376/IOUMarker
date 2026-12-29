@@ -51,8 +51,8 @@ class LedgerTest {
 
     private fun move(old: Phone): Phone {
         val signer = SoftwareSigner()
-        val to = TransferTo(signer)
-        val from = TransferFrom(old.ledger, viaQr(to.hello) as Packet.TransferHello)
+        val to = TransferTo.start(signer)
+        val from = TransferFrom.start(old.ledger, viaQr(to.hello) as Packet.TransferHello)
         val snapshot = to.open(viaQr(from.data) as Packet.TransferData)
         val receipt = viaQr(TransferTo.receipt(signer, snapshot)) as Packet.TransferReceipt
         old.ledger = from.finish(old.signer, old.ledger, receipt, 5)
@@ -147,11 +147,32 @@ class LedgerTest {
 
     @Test fun `a transfer is refused if the ledger changed meanwhile`() {
         val asha = Phone("Asha"); val ravi = Phone("Ravi"); meet(asha, ravi)
-        val signer = SoftwareSigner(); val to = TransferTo(signer)
-        val from = TransferFrom(asha.ledger, to.hello)
+        val signer = SoftwareSigner(); val to = TransferTo.start(signer)
+        val from = TransferFrom.start(asha.ledger, to.hello)
         val receipt = TransferTo.receipt(signer, to.open(from.data))
         asha.offer("Ravi", "rice")
         assertThrows(BadData::class.java) { from.finish(asha.signer, asha.ledger, receipt, 1) }
         asha.offer("Ravi", "still works")
+    }
+
+    @Test fun `a move by file survives both apps being closed`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); meet(asha, ravi)
+        val id = openIou(asha, ravi, "rice")
+        val signer = SoftwareSigner()
+        val savedNew = TransferTo.start(signer).let { to -> to.save() to to.hello }
+        val savedOld = TransferFrom.start(asha.ledger, savedNew.second).save()
+        val file = MoveFile.write(TransferFrom.restore(savedOld).data)
+
+        val snapshot = TransferTo.restore(signer, savedNew.first).open(MoveFile.read(file))
+        val receipt = TransferTo.receipt(signer, snapshot)
+        val reloaded = Snapshot.read(Snapshot.write(asha.ledger))
+        val done = TransferFrom.restore(savedOld).finish(asha.signer, reloaded, receipt, 5)
+        assertEquals(Status.OPEN, TransferTo.finish(signer, snapshot, done.transferDone()).iou(id)!!.status)
+
+        asha.offer("Ravi", "changed after sending")
+        assertThrows(BadData::class.java) { TransferFrom.restore(savedOld).finish(asha.signer, asha.ledger, receipt, 5) }
+        assertThrows(BadData::class.java) { TransferTo.start(signer).open(MoveFile.read(file)) }
+        assertThrows(BadData::class.java) { MoveFile.read(file.copyOf(file.size / 2)).let { TransferTo.restore(signer, savedNew.first).open(it) } }
+        assertThrows(BadData::class.java) { MoveFile.read("hello".toByteArray()) }
     }
 }

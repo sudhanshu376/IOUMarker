@@ -16,6 +16,7 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
+import java.security.spec.PKCS8EncodedKeySpec
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.spec.GCMParameterSpec
@@ -51,6 +52,8 @@ object Crypto {
 
     fun newKeyPair(): KeyPair =
         KeyPairGenerator.getInstance("EC").run { initialize(ECGenParameterSpec("secp256r1")); generateKeyPair() }
+
+    fun privateKey(encoded: ByteArray): PrivateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(encoded))
 
     fun sign(key: PrivateKey, data: ByteArray): ByteArray =
         Signature.getInstance("SHA256withECDSA").run { initSign(key); update(data); sign() }
@@ -94,7 +97,7 @@ object Crypto {
     fun decrypt(key: ByteArray, data: ByteArray, context: ByteArray): ByteArray = try {
         aes(Cipher.DECRYPT_MODE, key, data.copyOf(12), context).doFinal(data, 12, data.size - 12)
     } catch (e: Exception) {
-        throw BadData("Could not unlock the transfer. Start again on both phones.")
+        throw BadData("This ledger is damaged or from an earlier try. Let your old phone scan this phone's code again, then send it again.")
     }
 
     private fun aes(mode: Int, key: ByteArray, iv: ByteArray, context: ByteArray) =

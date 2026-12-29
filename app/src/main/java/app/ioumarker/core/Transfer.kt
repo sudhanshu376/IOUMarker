@@ -2,19 +2,19 @@ package app.ioumarker.core
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.security.KeyPair
+import java.security.PrivateKey
 import java.security.interfaces.ECPublicKey
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.InflaterInputStream
 
-/** The whole ledger as bytes. */
+/** The whole ledger as bytes. The same ledger always gives the same bytes, so its hash identifies it. */
 object Snapshot {
     private const val VERSION = 1
 
     fun write(l: Ledger): ByteArray = Writer().u8(VERSION).text(l.name)
         .list(l.myKeys) { put(it) }
         .list(l.people) { writePerson(it) }
-        .list(l.entries.values) { it.write(this) }
+        .list(l.entries.values.sortedBy { it.id.toString() }) { it.write(this) }
         .bytes()
 
     /** Reads a ledger from another phone, checking every signature and my whole chain. */
@@ -37,7 +37,7 @@ object Snapshot {
     fun Writer.writePerson(p: Person) {
         text(p.name)
         list(p.keys) { put(it.key).u32(it.movedAt ?: 0) }
-        list(p.links.entries) { u32(it.key).put(it.value) }
+        list(p.links.entries.sortedBy { it.key }) { u32(it.key).put(it.value) }
         u32(p.syncedSeq).u32(p.peerSeen).text(p.warning ?: "")
     }
 
@@ -55,42 +55,76 @@ object Snapshot {
  *
  * new shows hello -> old shows data -> new shows receipt -> old shows done
  */
-class TransferFrom(private val ledger: Ledger, hello: Packet.TransferHello) {
-    private val newKey = hello.newKey
-    private val snapshot = Snapshot.write(ledger)
-    val data: Packet.TransferData
+class TransferFrom private constructor(private val newKey: Bytes, val data: Packet.TransferData) {
 
-    init {
-        if (ledger.movedAway) throw BadData("Your ledger already moved to another phone.")
-        if (ledger.isMe(newKey) || ledger.person(newKey) != null) throw BadData("That phone is already in use.")
-        val pair = Crypto.newKeyPair()
-        val mine = Crypto.compress(pair.public as ECPublicKey)
-        val key = transferKey(pair, hello.exchangeKey, hello, mine)
-        data = Packet.TransferData(mine, Bytes(Crypto.encrypt(key, deflate(snapshot), hello.toBytes())))
+    /** Lets the move carry on if Android closes the app while the file is being sent. */
+    fun save(): ByteArray = Writer().put(newKey).raw(data.toBytes()).bytes()
+
+    /** The point of no return: the returned ledger must be saved before showing "done". */
+    fun finish(signer: Signer, current: Ledger, receipt: Packet.TransferReceipt, time: Long): Ledger {
+        if (receipt.snapshotHash != Bytes(Crypto.sha256(Snapshot.write(current))))
+            throw BadData("The new phone doesn't have your latest ledger. Start again on both phones.")
+        return current.moveTo(signer, newKey, receipt.consent, time)
     }
 
-    /** The point of no return: [current] must be saved with the returned value before showing "done". */
-    fun finish(signer: Signer, current: Ledger, receipt: Packet.TransferReceipt, time: Long): Ledger {
-        if (receipt.snapshotHash.raw.contentEquals(Crypto.sha256(snapshot)).not() || current != ledger)
-            throw BadData("The new phone doesn't have your latest ledger. Start again on both phones.")
-        return ledger.moveTo(signer, newKey, receipt.consent, time)
+    companion object {
+        fun start(ledger: Ledger, hello: Packet.TransferHello): TransferFrom {
+            if (ledger.movedAway) throw BadData("Your ledger already moved to another phone.")
+            if (ledger.isMe(hello.newKey) || ledger.person(hello.newKey) != null) throw BadData("That phone is already in use.")
+            val pair = Crypto.newKeyPair()
+            val mine = Crypto.compress(pair.public as ECPublicKey)
+            val key = transferKey(pair.private, hello.exchangeKey, hello, mine)
+            val sealed = Crypto.encrypt(key, deflate(Snapshot.write(ledger)), hello.toBytes())
+            return TransferFrom(hello.newKey, Packet.TransferData(mine, Bytes(sealed)))
+        }
+
+        fun restore(saved: ByteArray): TransferFrom = Reader(saved).run {
+            TransferFrom(key(), Packet.parse(rest()) as Packet.TransferData)
+        }
+    }
+}
+
+/**
+ * The encrypted ledger as a plain text file. Android's Bluetooth only accepts file types it knows,
+ * and text is one of them.
+ */
+object MoveFile {
+    const val NAME = "ioumarker-move.txt"
+    const val MAX_SIZE = 20_000_000
+    private const val PREFIX = "IOUMARKER MOVE 1:"
+
+    fun write(data: Packet.TransferData): ByteArray = (PREFIX + Base45.encode(data.toBytes())).toByteArray(Charsets.US_ASCII)
+
+    fun read(file: ByteArray): Packet.TransferData {
+        val text = String(file, Charsets.US_ASCII).trimEnd('\r', '\n')
+        if (!text.startsWith(PREFIX)) throw BadData("That isn't a ledger file. Look for $NAME.")
+        val data = Base45.decode(text.substring(PREFIX.length)) ?: throw BadData("The file is damaged. Send it again from your old phone.")
+        return Packet.parse(data) as? Packet.TransferData ?: throw BadData("The file is damaged. Send it again from your old phone.")
     }
 }
 
 /** The signed last entry, which a moved-away phone can show again at any time. */
 fun Ledger.transferDone() = Packet.TransferDone(head!!.also { check(movedAway) })
 
-class TransferTo(private val signer: Signer) {
-    private val pair = Crypto.newKeyPair()
-    val hello = Packet.TransferHello(signer.publicKey, Crypto.compress(pair.public as ECPublicKey))
+class TransferTo private constructor(signer: Signer, private val secret: PrivateKey, exchangeKey: Bytes) {
+    val hello = Packet.TransferHello(signer.publicKey, exchangeKey)
+
+    /** The one-time key, kept until the ledger arrives in case Android closes the app meanwhile. */
+    fun save(): ByteArray = Writer().put(hello.exchangeKey).raw(secret.encoded).bytes()
 
     /** Returns the snapshot, which must be saved before showing the receipt. */
     fun open(data: Packet.TransferData): ByteArray {
-        val key = transferKey(pair, data.exchangeKey, hello, data.exchangeKey)
+        val key = transferKey(secret, data.exchangeKey, hello, data.exchangeKey)
         return inflate(Crypto.decrypt(key, data.sealed.raw, hello.toBytes())).also { Snapshot.read(it) }
     }
 
     companion object {
+        fun start(signer: Signer): TransferTo =
+            Crypto.newKeyPair().let { TransferTo(signer, it.private, Crypto.compress(it.public as ECPublicKey)) }
+
+        fun restore(signer: Signer, saved: ByteArray): TransferTo =
+            Reader(saved).run { key().let { TransferTo(signer, Crypto.privateKey(rest()), it) } }
+
         fun receipt(signer: Signer, snapshot: ByteArray) = Packet.TransferReceipt(
             Bytes(Crypto.sha256(snapshot)), Ledger.consent(signer, Snapshot.read(snapshot).myKey),
         )
@@ -108,8 +142,8 @@ class TransferTo(private val signer: Signer) {
     }
 }
 
-private fun transferKey(mine: KeyPair, theirs: Bytes, hello: Packet.TransferHello, oldExchangeKey: Bytes) =
-    Crypto.sha256("ioumarker transfer 1".toByteArray(), Crypto.sharedSecret(mine.private, theirs), hello.toBytes(), oldExchangeKey.raw)
+private fun transferKey(mine: PrivateKey, theirs: Bytes, hello: Packet.TransferHello, oldExchangeKey: Bytes) =
+    Crypto.sha256("ioumarker transfer 1".toByteArray(), Crypto.sharedSecret(mine, theirs), hello.toBytes(), oldExchangeKey.raw)
 
 private fun deflate(data: ByteArray): ByteArray =
     ByteArrayOutputStream().also { out -> DeflaterOutputStream(out).use { it.write(data) } }.toByteArray()

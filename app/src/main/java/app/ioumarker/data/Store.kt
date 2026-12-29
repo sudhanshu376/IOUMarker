@@ -66,16 +66,32 @@ class Store(context: Context) {
         dao.putPeople(new.people.withIndex().filter { (i, p) -> old?.people?.getOrNull(i) != p }.map { (i, p) ->
             PersonRow(p.id.toString(), i, with(Snapshot) { Writer().apply { writePerson(p) } }.bytes())
         })
-        dao.deleteMeta(INCOMING)
+        // Any change makes a half-finished move out of date.
+        for (name in listOf(INCOMING, OUTGOING, EXCHANGE)) dao.deleteMeta(name)
     }
 
     /** A ledger received from an old phone, kept until that phone signs the handover. */
     var incoming: ByteArray?
         get() = dao.meta(INCOMING)
-        set(value) = if (value == null) dao.deleteMeta(INCOMING) else dao.putMeta(MetaRow(INCOMING, value))
+        set(value) = setMeta(INCOMING, value)
+
+    /** On the new phone: the one-time key that opens the ledger, until it arrives. */
+    var exchange: ByteArray?
+        get() = dao.meta(EXCHANGE)
+        set(value) = setMeta(EXCHANGE, value)
+
+    /** On the old phone: the move in progress. */
+    var outgoing: ByteArray?
+        get() = dao.meta(OUTGOING)
+        set(value) = setMeta(OUTGOING, value)
+
+    private fun setMeta(name: String, value: ByteArray?) =
+        if (value == null) dao.deleteMeta(name) else dao.putMeta(MetaRow(name, value))
 
     private companion object {
         const val ME = "me"
         const val INCOMING = "incoming"
+        const val OUTGOING = "outgoing"
+        const val EXCHANGE = "exchange"
     }
 }
