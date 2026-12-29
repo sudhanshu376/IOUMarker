@@ -85,7 +85,15 @@ data class Ledger(
             theySettled -> Status.SETTLE_WAITING_FOR_ME
             else -> Status.OPEN
         }
-        return Iou(offer.id, person, byMe == details.authorOwes, details, status, offer.time, related.sortedBy { it.time })
+        return Iou(offer.id, person, byMe == details.authorOwes, details, status, offer.time, related.sortedBy { it.step() })
+    }
+
+    /** Phone clocks can be wrong, so history follows the order things must have happened in. */
+    private fun Entry.step() = when (action) {
+        is Action.Offer -> 0
+        is Action.Accept -> 1
+        is Action.Settle -> 2
+        else -> 3
     }
 
     // ---- Things I sign ----

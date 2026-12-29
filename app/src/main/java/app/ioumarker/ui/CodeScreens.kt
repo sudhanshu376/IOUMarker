@@ -136,6 +136,7 @@ fun CodeScreen(m: AppViewModel, s: Screen) {
                     BigButton("New phone says it arrived") { scan("Point at the code on your new phone") }
                     SecondButton("Cancel the move") { m.reset(Screen.Home) }
                 }
+                Screen.MovedAway -> SecondButton("Look at my IOUs") { m.reset(Screen.Home) }
                 Screen.MoveInHello -> BigButton("Scan old phone") { scan("Point at the moving code on your old phone") }
                 Screen.MoveInReceipt -> {
                     BigButton("Scan the last code") { scan("Point at the last code on your old phone") }

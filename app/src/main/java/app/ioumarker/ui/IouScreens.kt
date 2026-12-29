@@ -70,17 +70,19 @@ fun HomeScreen(m: AppViewModel) {
     }
     Page(
         "IOUMarker",
-        actions = { TextButton({ m.open(Screen.Scan("Point at your neighbour's code")) }) { Text("Scan") } },
+        actions = { if (!ledger.movedAway) TextButton({ m.open(Screen.Scan("Point at your neighbour's code")) }) { Text("Scan") } },
         bottomBar = { Tabs(m, people = false) },
         fab = {
-            if (ledger.people.isNotEmpty()) ExtendedFloatingActionButton(
+            if (ledger.people.isNotEmpty() && !ledger.movedAway) ExtendedFloatingActionButton(
                 { Text("New IOU") }, { Icon(Icons.Filled.Add, null) }, { m.open(Screen.NewIou(null)) },
             )
         },
     ) { padding ->
         if (ledger.ious.isEmpty()) Body(padding) {
+            if (ledger.movedAway) MovedNotice(m)
             Text("No IOUs yet", style = MaterialTheme.typography.headlineMedium)
-            if (ledger.people.isEmpty()) {
+            if (ledger.movedAway) Unit
+            else if (ledger.people.isEmpty()) {
                 Text("Add a neighbour first. You scan each other's code once, in person.")
                 BigButton("Add a neighbour") { m.reset(Screen.Home, Screen.People, Screen.MyCard) }
             } else Text("Record something you owe, or something you're owed. Both of you sign it.")
@@ -89,9 +91,23 @@ fun HomeScreen(m: AppViewModel) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (ledger.movedAway) item("moved") { MovedNotice(m) }
             for (title in listOf("Needs your signature", "You owe", "Owed to you", "Waiting for their signature", "Settled"))
                 group(title, groups[title].orEmpty(), m)
         }
+    }
+}
+
+/** Shown on a phone whose ledger now lives on another one. */
+@Composable
+fun MovedNotice(m: AppViewModel) = Card(
+    Modifier.fillMaxWidth(),
+    colors = CardDefaults.cardColors(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer),
+) {
+    Column(Modifier.padding(16.dp)) {
+        Text("Moved to your new phone", style = MaterialTheme.typography.titleMedium)
+        Text("You can look, but this phone can't sign any more.")
+        TextButton({ m.open(Screen.MovedAway) }) { Text("Show the last code again") }
     }
 }
 
@@ -148,6 +164,7 @@ fun IouScreen(m: AppViewModel, id: Bytes, confirm: Confirm) {
                 }
             }
 
+            if (ledger.movedAway) return@Body
             when (iou.status) {
                 Status.WAITING_FOR_ME -> {
                     Text("Check the details. Once you sign, neither of you can deny this IOU.")

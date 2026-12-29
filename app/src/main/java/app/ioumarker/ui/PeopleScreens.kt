@@ -63,6 +63,7 @@ fun PeopleScreen(m: AppViewModel) {
                     }
                 }
             }
+            if (ledger.movedAway) return@Body
             BigButton("Add a neighbour") { m.open(Screen.MyCard) }
             Text("Your phone", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             Hint("${ledger.name} · ${ledger.myKey.fingerprint()}")
@@ -87,9 +88,11 @@ fun PersonScreen(m: AppViewModel, id: Bytes) {
                     }
                 }
             }
-            BigButton("New IOU with ${p.name}") { m.open(Screen.NewIou(p.id)) }
-            SecondButton("Sync now") { m.open(Screen.SyncCode(p.id, reply = false)) }
-            Hint("Sync when you meet. It passes on anything you missed and checks that nobody's history has changed.")
+            if (!ledger.movedAway) {
+                BigButton("New IOU with ${p.name}") { m.open(Screen.NewIou(p.id)) }
+                SecondButton("Sync now") { m.open(Screen.SyncCode(p.id, reply = false)) }
+                Hint("Sync when you meet. It passes on anything you missed and checks that nobody's history has changed.")
+            }
             ledger.ious.filter { it.person.id == p.id }.forEach { iou ->
                 IouCard(iou, ledger.name) { m.open(Screen.IouDetail(iou.id)) }
             }

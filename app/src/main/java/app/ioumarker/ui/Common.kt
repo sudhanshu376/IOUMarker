@@ -111,7 +111,11 @@ fun Seal(name: String, signed: Boolean, color: Color, size: Dp = 44.dp) {
 fun Action.Offer.amount() = listOf(quantity, unit).filter { it.isNotBlank() }.joinToString(" ")
 fun Action.Offer.summary() = listOf(amount(), what).filter { it.isNotBlank() }.joinToString(" · ")
 
-fun Iou.sentence() = if (iOwe) "You owe ${person.name}" else "${person.name} owes you"
+fun Iou.sentence() = when {
+    status == Status.SETTLED -> if (iOwe) "You owed ${person.name}" else "${person.name} owed you"
+    iOwe -> "You owe ${person.name}"
+    else -> "${person.name} owes you"
+}
 
 fun Iou.statusText() = when (status) {
     Status.WAITING_FOR_THEM -> "Waiting for ${person.name} to sign"
