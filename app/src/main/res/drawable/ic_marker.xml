@@ -1,0 +1,7 @@
+<!-- A round marker holding two overlapping seals: one for each person. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#D3A95B" android:strokeWidth="3" android:pathData="M54,28a26,26 0 1,0 0,52a26,26 0 1,0 0,-52z" />
+    <path android:fillColor="#D3A95B" android:pathData="M46,43a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z" />
+    <path android:fillColor="#B23A3F" android:fillAlpha="0.92" android:pathData="M62,43a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z" />
+</vector>
