@@ -6,6 +6,8 @@ sealed interface Packet {
     data class Card(val name: String, val key: Bytes, val seq: Int, val head: Bytes, val moves: List<Entry>, val signature: Bytes) : Packet
     data class Entries(val moves: List<Entry>, val entries: List<Entry>) : Packet
     data class Sync(val seenOfYou: Int, val proof: ChainProof, val entries: List<Entry>) : Packet
+    /** A signed IOU shown to a witness. The names only help explain who is missing from their contacts. */
+    data class WitnessRequest(val writerName: String, val accepterName: String, val moves: List<Entry>, val offer: Entry, val accept: Entry) : Packet
     data class TransferHello(val newKey: Bytes, val exchangeKey: Bytes) : Packet
     data class TransferData(val exchangeKey: Bytes, val sealed: Bytes) : Packet
     data class TransferReceipt(val snapshotHash: Bytes, val consent: Bytes) : Packet
@@ -20,6 +22,12 @@ sealed interface Packet {
             is TransferData -> u8(5).put(exchangeKey).raw(sealed.raw)
             is TransferReceipt -> u8(6).put(snapshotHash).blob(consent.raw)
             is TransferDone -> { u8(7); move.write(this) }
+            is WitnessRequest -> {
+                val w = Writer().text(writerName).text(accepterName).putEntries(moves)
+                offer.write(w)
+                accept.write(w)
+                u8(8).raw(deflate(w.bytes())) // the same keys repeat, so this often saves a second QR code
+            }
         }
     }.bytes()
 
@@ -33,6 +41,9 @@ sealed interface Packet {
                 5 -> TransferData(key(), Bytes(rest()))
                 6 -> TransferReceipt(hash(), Bytes(blob()))
                 7 -> TransferDone(Entry.read(this))
+                8 -> Reader(inflate(rest())).run {
+                    WitnessRequest(text().take(40), text().take(40), entries(), Entry.read(this), Entry.read(this)).also { end() }
+                }
                 else -> throw BadData("This code was made by a newer version of the app.")
             }
             end()
@@ -120,6 +131,23 @@ fun Ledger.packetFor(iou: Iou) = Packet.Entries(
     iou.history.filter { isMe(it.author) }.sortedBy { it.seq },
 )
 
+/** Asks a third neighbour to witness an IOU both of us have signed. */
+fun Ledger.witnessRequest(iou: Iou): Packet.WitnessRequest {
+    val offer = iou.history.first { it.action is Action.Offer }
+    val accept = iou.history.first { it.action is Action.Accept }
+    val byMe = isMe(offer.author)
+    return Packet.WitnessRequest(if (byMe) name else iou.person.name, if (byMe) iou.person.name else name, myMoves, offer, accept)
+}
+
+/** Learns of the asker's new phone, if any. The IOU itself is only kept once I sign. */
+fun Ledger.receiveMoves(r: Packet.WitnessRequest): Ledger =
+    r.moves.dropWhile { person(it.author) == null }.fold(this) { l, m -> if (m.action is Action.Moved) l.receive(m) else l }
+
+/** My witness statement, for both people. The acceptance comes along in case its reader missed it. */
+fun Ledger.packetFor(w: Witnessed) = Packet.Entries(
+    myMoves.filter { it.seq > minOf(w.writer.peerSeen, w.accepter.peerSeen) }, listOf(w.accept, w.statement),
+)
+
 fun Ledger.receive(p: Packet.Entries): Ledger = (p.moves + p.entries).fold(this) { l, e -> l.receive(e) }
 
 // ---- Sync when two phones meet ----
@@ -133,7 +161,14 @@ fun Ledger.syncPacket(person: Person): Packet.Sync {
         part.map { ChainProof.Step(it.bodyHash, it.takeIf { e -> e.action is Action.Moved }) },
         Bytes(head?.signature ?: ByteArray(0)),
     )
-    val forThem = mine.filter { it.seq > person.peerSeen && it.action !is Action.Moved && person.owns(it.other) }
+    val statements = witnessed.filter { it.involves(person) }.associateBy { it.statement.id }
+    val forThem = mine.filter { it.seq > person.peerSeen }.flatMap { e ->
+        when (e.action) {
+            is Action.Moved -> emptyList()
+            is Action.Witness -> statements[e.id]?.let { listOf(it.accept, e) }.orEmpty()
+            else -> if (person.owns(e.other)) listOf(e) else emptyList()
+        }
+    }
     return Packet.Sync(person.syncedSeq, proof, forThem)
 }
 
@@ -173,5 +208,15 @@ fun Ledger.receive(sync: Packet.Sync): Ledger {
             throw Tampered(p, "${p.name}'s history was changed: entry $s is different from the one you saw before.")
     }
     ledger = ledger.update(p.copy(links = p.links + walked, syncedSeq = seq, peerSeen = sync.seenOfYou.coerceIn(0, head?.seq ?: 0)))
-    return sync.entries.fold(ledger) { l, e -> l.receive(e) }
+    return sync.entries.fold(ledger) { l, e ->
+        try {
+            l.receive(e)
+        } catch (t: Tampered) {
+            throw t
+        } catch (b: BadData) {
+            // A witness statement also depends on the third person. If something of theirs is
+            // missing here, that must not block everything else this neighbour has for us.
+            if (e.action is Action.Witness || l.person(e.author)?.id != p.id) l else throw b
+        }
+    }
 }

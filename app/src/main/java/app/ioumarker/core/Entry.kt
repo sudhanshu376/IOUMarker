@@ -10,10 +10,14 @@ sealed interface Action {
         val unit: String,
         val dueDay: Long?, // days since 1970-01-01
         val note: String,
+        /** Both people agree that one neighbour may see this IOU and sign as a witness. */
+        val allowWitness: Boolean = false,
     ) : Action
     data class Accept(val offer: Bytes) : Action
     data class Settle(val offer: Bytes) : Action
     data class ConfirmSettled(val settle: Bytes) : Action
+    /** "I saw both of them agree to this." Naming the acceptance covers the whole IOU. */
+    data class Witness(val accept: Bytes) : Action
     /** The author's identity continues under the key in [Entry.other], which signed [consent]. */
     data class Moved(val consent: Bytes) : Action
 }
@@ -43,14 +47,15 @@ class Entry private constructor(
         time = r.i64()
         r.raw(NONCE_SIZE)
         action = when (type) {
-            1 -> Action.Offer(
+            1, 6 -> Action.Offer(
                 r.bool(), r.short(MAX_WHAT), r.short(MAX_SMALL), r.short(MAX_SMALL),
-                if (r.bool()) r.i64() else null, r.short(MAX_NOTE),
+                if (r.bool()) r.i64() else null, r.short(MAX_NOTE), allowWitness = type == 6,
             )
             2 -> Action.Accept(r.hash())
             3 -> Action.Settle(r.hash())
             4 -> Action.ConfirmSettled(r.hash())
             5 -> Action.Moved(Bytes(r.blob()))
+            7 -> Action.Witness(r.hash())
             else -> throw BadData("This code was made by a newer version of the app.")
         }
         r.end()
@@ -86,11 +91,13 @@ class Entry private constructor(
         fun create(signer: Signer, seq: Int, prev: Bytes, other: Bytes, time: Long, action: Action): Entry {
             val w = Writer()
             w.u8(when (action) {
-                is Action.Offer -> 1
+                // 1.0 and 1.1 can still read IOUs that don't use a witness.
+                is Action.Offer -> if (action.allowWitness) 6 else 1
                 is Action.Accept -> 2
                 is Action.Settle -> 3
                 is Action.ConfirmSettled -> 4
                 is Action.Moved -> 5
+                is Action.Witness -> 7
             })
             // The random bytes stop anyone guessing hidden details from the hash.
             w.put(other).i64(time).raw(Crypto.randomBytes(NONCE_SIZE))
@@ -105,6 +112,7 @@ class Entry private constructor(
                 is Action.Settle -> w.put(action.offer)
                 is Action.ConfirmSettled -> w.put(action.settle)
                 is Action.Moved -> w.blob(action.consent.raw)
+                is Action.Witness -> w.put(action.accept)
             }
             val body = w.bytes()
             val signature = signer.sign(signedBytes(signer.publicKey, seq, prev, Bytes(Crypto.sha256(body))))

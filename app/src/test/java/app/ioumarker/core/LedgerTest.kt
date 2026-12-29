@@ -175,4 +175,45 @@ class LedgerTest {
         assertThrows(BadData::class.java) { MoveFile.read(file.copyOf(file.size / 2)).let { TransferTo.restore(signer, savedNew.first).open(it) } }
         assertThrows(BadData::class.java) { MoveFile.read("hello".toByteArray()) }
     }
+
+    @Test fun `a witness signs, keeps a copy, and reaches both people`() {
+        val asha = Phone("Asha"); val ravi = Phone("Ravi"); val meena = Phone("Meena")
+        meet(asha, ravi); meet(asha, meena)
+        fun signed(allow: Boolean): Bytes {
+            asha.ledger = asha.ledger.offer(asha.signer, asha.knows("Ravi"), Action.Offer(true, "rice", "1", "bag", null, "", allow), 1)
+            val id = asha.ledger.head!!.id
+            ravi.scan(asha.code(id)); ravi.signNext(id) // Asha misses Ravi's reply
+            return id
+        }
+        fun ask(by: Phone, id: Bytes) = viaQr(by.ledger.witnessRequest(by.ledger.iou(id)!!)) as Packet.WitnessRequest
+        val private = signed(false); val id = signed(true)
+        val request = ask(ravi, id)
+        assertThrows(BadData::class.java) { meena.ledger.checkWitness(request) } // doesn't know Ravi yet
+        meet(ravi, meena)
+        assertThrows(BadData::class.java) { meena.ledger.checkWitness(ask(ravi, private)) }
+        assertThrows(BadData::class.java) { asha.ledger.checkWitness(request) }
+
+        meena.ledger = meena.ledger.witness(meena.signer, request, 3)
+        assertEquals(meena.ledger, meena.ledger.witness(meena.signer, request, 4)) // signs once
+        assertTrue(meena.ledger.ious.isEmpty())
+        assertEquals("Asha", meena.ledger.witnessed.single().debtor.name)
+
+        // Ravi scans the witness's code. Asha gets it by sync, along with the reply she missed.
+        ravi.scan(meena.ledger.packetFor(meena.ledger.witnessed.single()))
+        meena.syncTo(asha)
+        for (p in listOf(asha, ravi)) {
+            assertEquals(Status.OPEN, p.status(id))
+            assertEquals(meena.signer.publicKey, p.ledger.iou(id)!!.witnesses.single().author)
+        }
+        asha.signNext(id); ravi.scan(asha.code(id)); ravi.signNext(id); asha.scan(ravi.code(id))
+        assertEquals(Status.SETTLED, asha.status(id))
+
+        // The copy moves with her, and dropping it later shows up.
+        val moved = move(meena)
+        assertEquals(id, moved.ledger.witnessed.single().id)
+        moved.syncTo(asha)
+        moved.ledger = Ledger("Meena", listOf(meena.signer.publicKey), moved.ledger.people); moved.signer = meena.signer
+        assertThrows(Tampered::class.java) { moved.syncTo(ravi) }
+        println("SIZES request=${request.toBytes().size}")
+    }
 }

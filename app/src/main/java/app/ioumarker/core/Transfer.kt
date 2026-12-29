@@ -2,6 +2,7 @@ package app.ioumarker.core
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.security.PrivateKey
 import java.security.interfaces.ECPublicKey
 import java.util.zip.DeflaterOutputStream
@@ -145,10 +146,10 @@ class TransferTo private constructor(signer: Signer, private val secret: Private
 private fun transferKey(mine: PrivateKey, theirs: Bytes, hello: Packet.TransferHello, oldExchangeKey: Bytes) =
     Crypto.sha256("ioumarker transfer 1".toByteArray(), Crypto.sharedSecret(mine, theirs), hello.toBytes(), oldExchangeKey.raw)
 
-private fun deflate(data: ByteArray): ByteArray =
+internal fun deflate(data: ByteArray): ByteArray =
     ByteArrayOutputStream().also { out -> DeflaterOutputStream(out).use { it.write(data) } }.toByteArray()
 
-private fun inflate(data: ByteArray): ByteArray {
+internal fun inflate(data: ByteArray): ByteArray = try {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     InflaterInputStream(ByteArrayInputStream(data)).use { input ->
@@ -159,5 +160,7 @@ private fun inflate(data: ByteArray): ByteArray {
             if (out.size() > 50_000_000) throw BadData("The transfer is too large.")
         }
     }
-    return out.toByteArray()
+    out.toByteArray()
+} catch (e: IOException) {
+    throw BadData("This code is damaged.")
 }

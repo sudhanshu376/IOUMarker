@@ -33,7 +33,18 @@ data class Iou(
     val status: Status,
     val created: Long,
     val history: List<Entry>,
-)
+) {
+    val witnesses get() = history.filter { it.action is Action.Witness }
+}
+
+/** An IOU between two neighbours that I signed as a witness. */
+data class Witnessed(val offer: Entry, val accept: Entry, val statement: Entry, val writer: Person, val accepter: Person) {
+    val id get() = offer.id
+    val details get() = offer.action as Action.Offer
+    val debtor get() = if (details.authorOwes) writer else accepter
+    val creditor get() = if (details.authorOwes) accepter else writer
+    fun involves(p: Person) = p.id == writer.id || p.id == accepter.id
+}
 
 /** Everything one phone knows. Immutable: each change returns a new ledger to be saved. */
 data class Ledger(
@@ -55,7 +66,7 @@ data class Ledger(
 
     val ious: List<Iou> by lazy {
         val byOffer = entries.values.groupBy { offerIdOf(it) }
-        entries.values.filter { it.action is Action.Offer }.mapNotNull { offer ->
+        entries.values.filter { it.action is Action.Offer && (isMe(it.author) || isMe(it.other)) }.mapNotNull { offer ->
             val person = person(if (isMe(offer.author)) offer.other else offer.author) ?: return@mapNotNull null
             iou(offer, person, byOffer[offer.id].orEmpty())
         }.sortedByDescending { it.created }
@@ -63,11 +74,21 @@ data class Ledger(
 
     fun iou(id: Bytes) = ious.find { it.id == id }
 
+    /** IOUs between other people that I witnessed. */
+    val witnessed: List<Witnessed> by lazy {
+        mine.mapNotNull { e ->
+            val accept = (e.action as? Action.Witness)?.let { entries[it.accept] } ?: return@mapNotNull null
+            val offer = (accept.action as? Action.Accept)?.let { entries[it.offer] } ?: return@mapNotNull null
+            Witnessed(offer, accept, e, person(offer.author) ?: return@mapNotNull null, person(accept.author) ?: return@mapNotNull null)
+        }.sortedByDescending { it.statement.time }
+    }
+
     private fun offerIdOf(e: Entry): Bytes? = when (val a = e.action) {
         is Action.Offer -> e.id
         is Action.Accept -> a.offer
         is Action.Settle -> a.offer
         is Action.ConfirmSettled -> (entries[a.settle]?.action as? Action.Settle)?.offer
+        is Action.Witness -> (entries[a.accept]?.action as? Action.Accept)?.offer
         is Action.Moved -> null
     }
 
@@ -92,8 +113,9 @@ data class Ledger(
     private fun Entry.step() = when (action) {
         is Action.Offer -> 0
         is Action.Accept -> 1
-        is Action.Settle -> 2
-        else -> 3
+        is Action.Witness -> 2
+        is Action.Settle -> 3
+        else -> 4
     }
 
     // ---- Things I sign ----
@@ -121,6 +143,30 @@ data class Ledger(
         return append(signer, iou.person.key, time, action)
     }
 
+    /** Checks an IOU I'm asked to witness: both signatures, both people known to me, both agreed. */
+    fun checkWitness(r: Packet.WitnessRequest): Pair<Person, Person> {
+        val offer = r.offer.action as? Action.Offer
+        if (offer == null || (r.accept.action as? Action.Accept)?.offer != r.offer.id) throw BadData("This IOU isn't signed by both people.")
+        if (isMe(r.offer.author) || isMe(r.accept.author)) throw BadData("You're one of the two people in this IOU. Ask another neighbour to witness it.")
+        if (!offer.allowWitness) throw BadData("They didn't agree to a witness for this IOU.")
+        fun known(e: Entry, name: String) = person(e.author)
+            ?: throw BadData("Scan $name's contact code first, so you know whose signature you're witnessing.")
+        val writer = known(r.offer, r.writerName)
+        val accepter = known(r.accept, r.accepterName)
+        if (writer.id == accepter.id || !accepter.owns(r.offer.other) || !writer.owns(r.accept.other))
+            throw BadData("This IOU isn't signed by both people.")
+        return writer to accepter
+    }
+
+    /** Signs as a witness and keeps both people's entries as a spare copy. */
+    fun witness(signer: Signer, r: Packet.WitnessRequest, time: Long): Ledger {
+        val (writer, accepter) = checkWitness(r)
+        if (witnessed.any { it.accept.id == r.accept.id }) return this
+        return update(writer.linked(r.offer)).update(accepter.linked(r.accept))
+            .let { it.copy(entries = it.entries + (r.offer.id to r.offer) + (r.accept.id to r.accept)) }
+            .append(signer, r.offer.author, time, Action.Witness(r.accept.id))
+    }
+
     fun moveTo(signer: Signer, newKey: Bytes, consent: Bytes, time: Long): Ledger {
         checkConsent(myKey, newKey, consent)
         return append(signer, newKey, time, Action.Moved(consent))
@@ -138,27 +184,37 @@ data class Ledger(
         return if (known != null) this else copy(links = links + (seq to id))
     }
 
+    /** Fits one of their entries into what we know of their chain. */
+    private fun Person.linked(e: Entry): Person {
+        val i = keys.indexOfFirst { it.key == e.author }
+        val lastAllowed = keys[i].movedAt ?: Int.MAX_VALUE
+        val firstAllowed = if (i == 0) 0 else keys[i - 1].movedAt!!
+        if (e.seq >= lastAllowed || e.seq <= firstAllowed)
+            throw Tampered(this, "$name's old phone signed something after moving to a new one.")
+        return link(e.seq, e.id).let { if (e.seq > 1) it.link(e.seq - 1, e.prev) else it }
+    }
+
     /** Takes in an entry a neighbour signed. Seeing the same entry again changes nothing. */
     fun receive(e: Entry): Ledger {
         if (e.id in entries) return this
         if (isMe(e.author)) throw BadData("This is your own code. Ask your neighbour to show theirs.")
         val from = person(e.author) ?: throw BadData("You don't know who signed this. Add them as a neighbour first.")
         if (e.action is Action.Moved) return receiveMove(from, e)
-        if (!isMe(e.other)) throw BadData("This code is meant for someone else.")
+        // A witness signs for two people, so their entry can only name one of them.
+        if (!isMe(e.other) && e.action !is Action.Witness) throw BadData("This code is meant for someone else.")
 
-        val i = from.keys.indexOfFirst { it.key == e.author }
-        val lastAllowed = from.keys[i].movedAt ?: Int.MAX_VALUE
-        val firstAllowed = if (i == 0) 0 else from.keys[i - 1].movedAt!!
-        if (e.seq >= lastAllowed || e.seq <= firstAllowed)
-            throw Tampered(from, "${from.name}'s old phone signed something after moving to a new one.")
-
-        val linked = from.link(e.seq, e.id).let { if (e.seq > 1) it.link(e.seq - 1, e.prev) else it }
+        val linked = from.linked(e)
         when (val a = e.action) {
             is Action.Accept -> requireShared(a.offer, from, byMe = true) { it is Action.Offer }
             is Action.Settle -> {
                 val iou = iou(a.offer)
                 if (iou == null || iou.person.id != from.id || iou.status == Status.WAITING_FOR_ME || iou.status == Status.WAITING_FOR_THEM)
                     throw BadData("This settles an IOU you haven't both signed.")
+            }
+            is Action.Witness -> {
+                val iou = (entries[a.accept]?.action as? Action.Accept)?.let { iou(it.offer) }
+                    ?: throw BadData("${from.name} witnessed an IOU that is not on this phone.")
+                if (iou.person.id == from.id || !iou.details.allowWitness) throw BadData("${from.name} can't be a witness for this IOU.")
             }
             is Action.ConfirmSettled -> requireShared(a.settle, from, byMe = true) { it is Action.Settle }
             else -> Unit
