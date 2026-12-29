@@ -132,6 +132,7 @@ fun CodeScreen(m: AppViewModel, s: Screen) {
     }
     val them = when (s) {
         is Screen.IouCode -> m.ledger?.iou(s.id)?.person?.name
+        is Screen.WitnessAsk -> m.ledger?.iou(s.iou)?.person?.name
         is Screen.SyncCode -> m.ledger?.person(s.person)?.name
         else -> null
     } ?: "your neighbour"
@@ -143,6 +144,8 @@ fun CodeScreen(m: AppViewModel, s: Screen) {
         Screen.MyCard -> "Your code"
         is Screen.IouCode -> "Show this to $them"
         is Screen.SyncCode -> "Sync with $them"
+        is Screen.WitnessAsk -> "Add a witness"
+        is Screen.WitnessCode -> "Show this to both"
         Screen.MoveOutCode -> "Moving codes"
         Screen.MovedAway -> "This ledger has moved"
         else -> "Move from your old phone"
@@ -152,6 +155,8 @@ fun CodeScreen(m: AppViewModel, s: Screen) {
             when (s) {
                 Screen.MyCard -> Text("Let your neighbour scan this, then scan theirs.")
                 is Screen.IouCode -> Text("$them taps Scan and points at this code.")
+                is Screen.WitnessAsk -> Text("Let your witness scan this. They'll see the details and both signatures. They need you and $them in their neighbours first.")
+                is Screen.WitnessCode -> Text(m.ledger?.witnessed?.find { it.id == s.iou }?.let { "${it.writer.name} and ${it.accepter.name} each tap Scan and point at this code." }.orEmpty())
                 is Screen.SyncCode -> Text(if (s.reply) "Got it. Now let $them scan your code." else "Let $them scan this first, then scan theirs.")
                 Screen.MoveOutCode -> Text("On the new phone, tap “Scan moving codes” and hold it over this. If it gets stuck, tap Pause here and show the missing parts one at a time.")
                 Screen.MovedAway -> Text("Last step: scan this with your new phone. This phone can no longer sign. Keep it until the new phone shows your IOUs.")
@@ -159,12 +164,17 @@ fun CodeScreen(m: AppViewModel, s: Screen) {
                 else -> Text("Your ledger arrived and every signature checks out. Scan this with your old phone, then scan its last code.")
             }
             QrFrames(frames.orEmpty())
-            if (s is Screen.SyncCode && (frames?.size ?: 0) > 1) Hint("There is a lot to send, so this code has several parts. If scanning gets stuck, tap Pause and show the missing parts one at a time.")
+            if ((s is Screen.SyncCode || s is Screen.IouCode || s is Screen.WitnessAsk || s is Screen.WitnessCode) && (frames?.size ?: 0) > 1) Hint("There is a lot to send, so this code has several parts. If scanning gets stuck, tap Pause and show the missing parts one at a time.")
             when (s) {
                 Screen.MyCard -> BigButton("Scan their code") { scan("Point at your neighbour's code") }
                 is Screen.IouCode -> {
                     BigButton("Scan $them's reply") { scan("Point at $them's code") }
                     SecondButton("Done") { m.reset(Screen.Home) }
+                }
+                is Screen.WitnessAsk -> BigButton("Scan the witness's code") { scan("Point at your witness's code") }
+                is Screen.WitnessCode -> {
+                    BigButton("Done") { m.reset(Screen.Home) }
+                    Hint("If one of them isn't here, Sync now passes it on when you next meet.")
                 }
                 is Screen.SyncCode -> if (s.reply) BigButton("Done") { m.reset(Screen.Home) } else BigButton("Scan $them's code") { scan("Point at $them's code") }
                 Screen.MoveOutCode -> BigButton("New phone says it arrived") { scan("Point at the code on your new phone") }

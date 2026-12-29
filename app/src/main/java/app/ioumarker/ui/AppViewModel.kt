@@ -22,8 +22,10 @@ import app.ioumarker.core.TransferTo
 import app.ioumarker.core.card
 import app.ioumarker.core.packetFor
 import app.ioumarker.core.receive
+import app.ioumarker.core.receiveMoves
 import app.ioumarker.core.syncPacket
 import app.ioumarker.core.transferDone
+import app.ioumarker.core.witnessRequest
 import app.ioumarker.data.PhoneSigner
 import app.ioumarker.data.Store
 import kotlinx.coroutines.CancellationException
@@ -45,9 +47,15 @@ sealed interface Screen {
     data class IouDetail(val id: Bytes) : Screen
     data class Scan(val hint: String) : Screen
 
+    // Witnessing an IOU between two other people
+    data object WitnessReview : Screen
+    data class WitnessedDetail(val iou: Bytes) : Screen
+
     // Screens that show a code
     data object MyCard : Screen
     data class IouCode(val id: Bytes) : Screen
+    data class WitnessAsk(val iou: Bytes) : Screen
+    data class WitnessCode(val iou: Bytes) : Screen
     data class SyncCode(val person: Bytes, val reply: Boolean) : Screen
 
     // Moving to a new phone
@@ -73,6 +81,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** What has been read so far while scanning a code in several parts. */
     data class Progress(val received: Int, val total: Int, val missing: List<Int>)
     var progress by mutableStateOf<Progress?>(null)
+        private set
+
+    /** An IOU I've been asked to witness. Forgotten unless I sign. */
+    var witnessing by mutableStateOf<Packet.WitnessRequest?>(null)
         private set
 
     private var collector = Frames.Collector()
@@ -164,6 +176,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         reset(Screen.Home, Screen.IouDetail(id), Screen.IouCode(id))
     }
 
+    fun signAsWitness() = work {
+        val request = witnessing ?: return@work
+        change { it.witness(signer, request, now()) }
+        witnessing = null
+        reset(Screen.Home, Screen.WitnessedDetail(request.offer.id), Screen.WitnessCode(request.offer.id))
+    }
+
+    fun declineWitness() {
+        witnessing = null
+        reset(Screen.Home)
+    }
+
     fun dismissWarning(p: Person) = work { change { l -> l.update(l.person(p.id)!!.copy(warning = null)) } }
 
     // ---- Showing codes ----
@@ -173,6 +197,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val packet = when (s) {
             Screen.MyCard -> l!!.card(signer)
             is Screen.IouCode -> l!!.packetFor(l.iou(s.id)!!)
+            is Screen.WitnessAsk -> l!!.witnessRequest(l.iou(s.iou)!!)
+            is Screen.WitnessCode -> l!!.packetFor(l.witnessed.first { it.id == s.iou })
             is Screen.SyncCode -> l!!.syncPacket(l.person(s.person)!!)
             Screen.MoveOutCode -> moveOut!!.data
             Screen.MovedAway -> l!!.transferDone()
@@ -228,6 +254,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 reset(Screen.Home, Screen.People, Screen.PersonDetail(person.id))
                 if (shown) message = "You and ${person.name} are in sync."
                 else open(Screen.SyncCode(person.id, reply = true))
+            }
+            is Packet.WitnessRequest -> {
+                val checked = if (p.moves.isEmpty()) l else change { it.receiveMoves(p) }
+                val done = checked.witnessed.find { it.accept.id == p.accept.id }
+                if (done != null) return reset(Screen.Home, Screen.WitnessedDetail(done.id))
+                checked.checkWitness(p)
+                witnessing = p
+                reset(Screen.Home, Screen.WitnessReview)
             }
             is Packet.TransferHello -> {
                 hello = p

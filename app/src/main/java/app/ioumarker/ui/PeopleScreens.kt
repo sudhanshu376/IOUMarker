@@ -94,7 +94,7 @@ fun PersonScreen(m: AppViewModel, id: Bytes) {
                 Hint("Sync when you meet. It passes on anything you missed and checks that nobody's history has changed.")
             }
             ledger.ious.filter { it.person.id == p.id }.forEach { iou ->
-                IouCard(iou, ledger.name) { m.open(Screen.IouDetail(iou.id)) }
+                IouCard(iou, ledger) { m.open(Screen.IouDetail(iou.id)) }
             }
             Hint("Phone code ${p.key.fingerprint()}")
         }

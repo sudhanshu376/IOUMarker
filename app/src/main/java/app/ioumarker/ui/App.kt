@@ -27,6 +27,8 @@ fun App(m: AppViewModel, confirm: Confirm) = AppTheme {
             is Screen.PersonDetail -> PersonScreen(m, s.id)
             is Screen.NewIou -> NewIouScreen(m, s.person, confirm)
             is Screen.IouDetail -> IouScreen(m, s.id, confirm)
+            Screen.WitnessReview -> WitnessReviewScreen(m, confirm)
+            is Screen.WitnessedDetail -> WitnessedScreen(m, s.iou)
             is Screen.Scan -> ScanScreen(m, s.hint)
             Screen.MoveOutIntro -> MoveOutIntroScreen(m)
             Screen.MoveOutSend -> MoveOutSendScreen(m)

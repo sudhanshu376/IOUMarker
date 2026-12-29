@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -32,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -42,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,7 @@ import app.ioumarker.core.Action
 import app.ioumarker.core.Bytes
 import app.ioumarker.core.Entry
 import app.ioumarker.core.Iou
+import app.ioumarker.core.Ledger
 import app.ioumarker.core.Status
 
 @Composable
@@ -78,7 +82,7 @@ fun HomeScreen(m: AppViewModel) {
             )
         },
     ) { padding ->
-        if (ledger.ious.isEmpty()) Body(padding) {
+        if (ledger.ious.isEmpty() && ledger.witnessed.isEmpty()) Body(padding) {
             if (ledger.movedAway) MovedNotice(m)
             Text("No IOUs yet", style = MaterialTheme.typography.headlineMedium)
             if (ledger.movedAway) Unit
@@ -94,6 +98,10 @@ fun HomeScreen(m: AppViewModel) {
             if (ledger.movedAway) item("moved") { MovedNotice(m) }
             for (title in listOf("Needs your signature", "You owe", "Owed to you", "Waiting for their signature", "Settled"))
                 group(title, groups[title].orEmpty(), m)
+            if (ledger.witnessed.isNotEmpty()) {
+                item("witnessed") { Text("Witnessed by you", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium) }
+                items(ledger.witnessed, { "w" + it.id }) { WitnessedCard(it, ledger.name) { m.open(Screen.WitnessedDetail(it.id)) } }
+            }
         }
     }
 }
@@ -114,11 +122,11 @@ fun MovedNotice(m: AppViewModel) = Card(
 private fun LazyListScope.group(title: String, ious: List<Iou>, m: AppViewModel) {
     if (ious.isEmpty()) return
     item(title) { Text(title, Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium) }
-    items(ious, { it.id.toString() }) { IouCard(it, m.ledger?.name.orEmpty()) { m.open(Screen.IouDetail(it.id)) } }
+    items(ious, { it.id.toString() }) { IouCard(it, m.ledger!!) { m.open(Screen.IouDetail(it.id)) } }
 }
 
 @Composable
-fun IouCard(iou: Iou, myName: String, onClick: () -> Unit) = Card(
+fun IouCard(iou: Iou, ledger: Ledger, onClick: () -> Unit) = Card(
     Modifier.fillMaxWidth().clickable(onClick = onClick),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
 ) {
@@ -129,14 +137,15 @@ fun IouCard(iou: Iou, myName: String, onClick: () -> Unit) = Card(
             val due = iou.details.dueDay
             Hint(if (iou.status == Status.OPEN) due?.let { "Due ${dayText(it)}" } ?: timeText(iou.created) else iou.statusText())
         }
-        Seals(iou, myName)
+        Seals(iou, ledger)
     }
 }
 
 @Composable
-private fun Seals(iou: Iou, myName: String) = Row(horizontalArrangement = Arrangement.spacedBy((-10).dp)) {
-    Seal(myName, iou.status != Status.WAITING_FOR_ME, Brass, 36.dp)
+private fun Seals(iou: Iou, ledger: Ledger) = Row(horizontalArrangement = Arrangement.spacedBy((-10).dp)) {
+    Seal(ledger.name, iou.status != Status.WAITING_FOR_ME, Brass, 36.dp)
     Seal(iou.person.name, iou.status != Status.WAITING_FOR_THEM, SealRed, 36.dp)
+    iou.witnesses.firstOrNull()?.let { Seal(ledger.person(it.author)?.name ?: "?", true, WitnessGreen, 36.dp) }
 }
 
 @Composable
@@ -155,9 +164,11 @@ fun IouScreen(m: AppViewModel, id: Bytes, confirm: Confirm) {
                     Text(iou.statusText(), style = MaterialTheme.typography.titleMedium)
                     for (e in iou.history) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         val mine = ledger.isMe(e.author)
-                        Seal(if (mine) ledger.name else them, true, if (mine) Brass else SealRed, 32.dp)
+                        val who = if (mine) "You" else ledger.person(e.author)?.name ?: them
+                        val color = if (mine) Brass else if (e.action is Action.Witness) WitnessGreen else SealRed
+                        Seal(if (mine) ledger.name else who, true, color, 32.dp)
                         Column {
-                            Text("${if (mine) "You" else them} ${e.verb()}")
+                            Text("$who ${e.verb()}")
                             Hint(timeText(e.time))
                         }
                     }
@@ -168,6 +179,7 @@ fun IouScreen(m: AppViewModel, id: Bytes, confirm: Confirm) {
             when (iou.status) {
                 Status.WAITING_FOR_ME -> {
                     Text("Check the details. Once you sign, neither of you can deny this IOU.")
+                    if (iou.details.allowWitness) Text("$them allows a witness. If you sign, you agree that one neighbour can see these details and sign too.")
                     BigButton("Sign this IOU") { confirm("Sign this IOU") { m.signNext(id) } }
                 }
                 Status.OPEN -> BigButton("Mark as settled") { confirm("Say this is settled") { m.signNext(id) } }
@@ -177,6 +189,8 @@ fun IouScreen(m: AppViewModel, id: Bytes, confirm: Confirm) {
                 }
                 else -> Unit
             }
+            if (iou.status == Status.OPEN && iou.details.allowWitness && iou.witnesses.isEmpty())
+                SecondButton("Add a witness") { m.open(Screen.WitnessAsk(id)) }
             if (iou.history.any { ledger.isMe(it.author) }) SecondButton("Show code to $them") { m.open(Screen.IouCode(id)) }
             if (iou.status == Status.WAITING_FOR_THEM || iou.status == Status.SETTLE_WAITING_FOR_THEM)
                 SecondButton("Scan $them's code") { m.open(Screen.Scan("Point at $them's code")) }
@@ -190,6 +204,7 @@ private fun Entry.verb() = when (action) {
     is Action.Settle -> "marked it as settled"
     is Action.ConfirmSettled -> "confirmed it's settled"
     is Action.Moved -> "moved to a new phone"
+    is Action.Witness -> "witnessed that you both agreed"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -203,6 +218,7 @@ fun NewIouScreen(m: AppViewModel, preset: Bytes?, confirm: Confirm) {
     var unit by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var due by rememberSaveable { mutableStateOf<Long?>(null) }
+    var allowWitness by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     val person = people.find { it.id.toString() == chosen }
     val words = KeyboardOptions(KeyboardCapitalization.Sentences)
@@ -237,8 +253,18 @@ fun NewIouScreen(m: AppViewModel, preset: Bytes?, confirm: Confirm) {
                 TextButton({ picking = true }) { Text(due?.let { "Due ${dayText(it)}" } ?: "Add a due date") }
                 if (due != null) TextButton({ due = null }) { Text("Remove") }
             }
+            Row(
+                Modifier.fillMaxWidth().toggleable(allowWitness, role = Role.Switch) { allowWitness = it },
+                Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Allow a witness")
+                    Hint("One neighbour can see this IOU and sign that you both agreed. You can't change this later.")
+                }
+                Switch(allowWitness, null)
+            }
             BigButton("Sign and show code", enabled = person != null && what.isNotBlank()) {
-                val details = Action.Offer(iOwe, what.trim(), quantity.trim(), unit.trim(), due, note.trim())
+                val details = Action.Offer(iOwe, what.trim(), quantity.trim(), unit.trim(), due, note.trim(), allowWitness)
                 confirm("Sign this IOU") { m.createOffer(person!!, details) }
             }
             Hint("It counts once ${if (person == null) "your neighbour" else name} signs too.")

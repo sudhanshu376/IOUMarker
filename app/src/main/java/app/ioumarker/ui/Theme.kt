@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 
 val Brass = Color(0xFFD3A95B)
 val SealRed = Color(0xFFB23A3F)
+val WitnessGreen = Color(0xFF3E6B5C)
 
 private val Light = lightColorScheme(
     primary = Color(0xFF8E2A30), onPrimary = Color.White,
